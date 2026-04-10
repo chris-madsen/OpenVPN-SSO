@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: teleport-data
+  namespace: ${IAM_NAMESPACE}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ${TELEPORT_STORAGE_CLASS}
+  resources:
+    requests:
+      storage: ${TELEPORT_VOLUME_SIZE}

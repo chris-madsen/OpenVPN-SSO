@@ -1,0 +1,17 @@
+[Unit]
+Description=Caddy reverse proxy for Authentik
+After=network-online.target authentik-server.service
+Wants=network-online.target
+Requires=authentik-server.service
+
+[Service]
+Type=simple
+Slice=iam.slice
+ExecStart=/nix/var/nix/profiles/default/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+ExecReload=/nix/var/nix/profiles/default/bin/caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+Restart=always
+RestartSec=5
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

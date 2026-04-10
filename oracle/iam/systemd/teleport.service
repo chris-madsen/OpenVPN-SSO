@@ -1,0 +1,16 @@
+[Unit]
+Description=Teleport Auth/Proxy service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Slice=iam.slice
+ExecStart=/nix/var/nix/profiles/default/bin/teleport start --config=/etc/teleport.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=5
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

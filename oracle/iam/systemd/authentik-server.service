@@ -1,0 +1,18 @@
+[Unit]
+Description=Authentik Server (podman)
+After=authentik-postgres.service authentik-redis.service
+Requires=authentik-postgres.service authentik-redis.service
+
+[Service]
+Type=simple
+Slice=iam.slice
+EnvironmentFile=/etc/authentik/authentik.env
+ExecStartPre=/usr/bin/mkdir -p /var/lib/authentik/media /var/lib/authentik/custom-templates
+ExecStartPre=-/nix/var/nix/profiles/default/bin/podman rm -f authentik-server
+ExecStart=/nix/var/nix/profiles/default/bin/podman run --name authentik-server --replace --rm --network authentik -p 127.0.0.1:9000:9000 -e AUTHENTIK_SECRET_KEY=${AUTHENTIK_SECRET_KEY} -e AUTHENTIK_POSTGRESQL__HOST=authentik-postgres -e AUTHENTIK_POSTGRESQL__NAME=${AUTHENTIK_POSTGRES_DB} -e AUTHENTIK_POSTGRESQL__USER=${AUTHENTIK_POSTGRES_USER} -e AUTHENTIK_POSTGRESQL__PASSWORD=${AUTHENTIK_POSTGRES_PASSWORD} -e AUTHENTIK_REDIS__HOST=authentik-redis -e AUTHENTIK_BOOTSTRAP_EMAIL=${AUTHENTIK_BOOTSTRAP_EMAIL} -e AUTHENTIK_BOOTSTRAP_PASSWORD=${AUTHENTIK_BOOTSTRAP_PASSWORD} -v /var/lib/authentik/media:/media:Z -v /var/lib/authentik/custom-templates:/templates:Z __AUTHENTIK_IMAGE__ server
+ExecStop=/nix/var/nix/profiles/default/bin/podman stop -t 20 authentik-server
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

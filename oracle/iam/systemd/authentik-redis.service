@@ -1,0 +1,18 @@
+[Unit]
+Description=Authentik Redis (podman)
+After=network-online.target authentik-network.service
+Wants=network-online.target
+Requires=authentik-network.service
+
+[Service]
+Type=simple
+Slice=iam.slice
+ExecStartPre=/usr/bin/mkdir -p /var/lib/authentik/redis
+ExecStartPre=-/nix/var/nix/profiles/default/bin/podman rm -f authentik-redis
+ExecStart=/nix/var/nix/profiles/default/bin/podman run --name authentik-redis --replace --rm --network authentik -v /var/lib/authentik/redis:/data:Z __AUTHENTIK_REDIS_IMAGE__ redis-server --save 60 1 --loglevel warning
+ExecStop=/nix/var/nix/profiles/default/bin/podman stop -t 20 authentik-redis
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

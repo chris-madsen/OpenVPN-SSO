@@ -1,0 +1,28 @@
+version: v3
+teleport:
+  nodename: oracle-core
+  data_dir: /var/lib/teleport
+  log:
+    output: stderr
+    severity: INFO
+
+auth_service:
+  enabled: true
+  cluster_name: ${TELEPORT_CLUSTER_NAME}
+  authentication:
+    type: local
+    second_factor: otp
+
+proxy_service:
+  enabled: true
+  web_listen_addr: ${TELEPORT_WEB_LISTEN}
+  tunnel_listen_addr: ${TELEPORT_TUNNEL_LISTEN}
+  public_addr: ${TELEPORT_PUBLIC_ADDR}
+  tunnel_public_addr: ${TELEPORT_TUNNEL_PUBLIC_ADDR}
+  ssh_public_addr: ${TELEPORT_SSH_PUBLIC_ADDR}
+
+ssh_service:
+  enabled: true
+  listen_addr: ${TELEPORT_SSH_LISTEN}
+  labels:
+    role: oracle-core

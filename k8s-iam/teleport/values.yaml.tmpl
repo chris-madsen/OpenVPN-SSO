@@ -1,0 +1,52 @@
+clusterName: ${TELEPORT_DOMAIN}
+kubeClusterName: ${TELEPORT_KUBE_CLUSTER_NAME}
+chartMode: standalone
+proxyListenerMode: multiplex
+enterprise: false
+publicAddr:
+  - ${TELEPORT_DOMAIN}:443
+
+authentication:
+  type: local
+  localAuth: true
+  secondFactors:
+    - otp
+    - webauthn
+
+acme: true
+acmeEmail: ${ACME_EMAIL}
+
+highAvailability:
+  replicaCount: 1
+
+persistence:
+  enabled: true
+  existingClaimName: teleport-data
+
+service:
+  type: ClusterIP
+
+auth:
+  teleportConfig:
+    auth_service:
+      authentication:
+        webauthn:
+          rp_id: ${TELEPORT_DOMAIN}
+
+proxy:
+  teleportConfig:
+    proxy_service:
+      public_addr:
+        - ${TELEPORT_DOMAIN}:443
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 1024Mi
+
+goMemLimitRatio: 0.9
+
+log:
+  format: json

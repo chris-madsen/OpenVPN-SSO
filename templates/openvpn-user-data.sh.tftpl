@@ -1,0 +1,504 @@
+#!/usr/bin/env bash
+set -euxo pipefail
+
+export HOME=/root
+
+if ! command -v nix >/dev/null 2>&1; then
+  curl -fsSL https://nixos.org/nix/install | sh -s -- --daemon --yes
+fi
+
+# shellcheck disable=SC1091
+if [ -f /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then
+  . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+fi
+
+for _ in $(seq 1 30); do
+  if command -v nix >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+
+mkdir -p /etc/openvpn/nix
+cat > /etc/openvpn/nix/flake.nix <<'NIX'
+${nix_flake}
+NIX
+
+# t4g.micro has tight RAM; create swap to keep nix bootstrap from OOM-killing.
+if ! swapon --show | grep -q '^/swapfile'; then
+  fallocate -l 2G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=2048
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+fi
+grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+
+mkdir -p /etc/containers
+cat > /etc/containers/policy.json <<'JSON'
+{
+  "default": [
+    {
+      "type": "insecureAcceptAnything"
+    }
+  ]
+}
+JSON
+
+nix profile install \
+  --option max-jobs 1 \
+  --option cores 1 \
+  --extra-experimental-features 'nix-command flakes' \
+  /etc/openvpn/nix#openvpn-host-tools
+
+BIN="/nix/var/nix/profiles/default/bin"
+PATH="$BIN:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+mkdir -p /etc/openvpn/geo /var/log/openvpn ${access_server_data_dir}
+
+"$BIN/python3" - <<'PY'
+import ipaddress
+import urllib.request
+from pathlib import Path
+
+geo_dir = Path('/etc/openvpn/geo')
+geo_dir.mkdir(parents=True, exist_ok=True)
+
+v4_raw = urllib.request.urlopen('https://www.ipdeny.com/ipblocks/data/countries/ee.zone').read().decode().split()
+v6_raw = urllib.request.urlopen('https://www.ipdeny.com/ipv6/ipaddresses/blocks/ee.zone').read().decode().split()
+
+v4 = [str(n) for n in ipaddress.collapse_addresses(ipaddress.ip_network(x) for x in v4_raw)]
+v6 = [str(n) for n in ipaddress.collapse_addresses(ipaddress.ip_network(x) for x in v6_raw)]
+
+(geo_dir / 'ee-ipv4.txt').write_text('\n'.join(v4) + '\n')
+(geo_dir / 'ee-ipv6.txt').write_text('\n'.join(v6) + '\n')
+print(f'Loaded Estonia CIDRs: {len(v4)} IPv4, {len(v6)} IPv6')
+PY
+
+cat > /etc/sysctl.d/99-openvpn.conf <<'SYSCTL'
+net.ipv4.ip_forward=1
+net.ipv6.conf.all.forwarding=1
+SYSCTL
+sysctl --system
+
+cat > /usr/local/sbin/openvpn-firewall.sh <<'FW'
+#!/usr/bin/env bash
+set -euo pipefail
+
+PATH="/nix/var/nix/profiles/default/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+IPT="/usr/sbin/iptables"
+IP6T="/usr/sbin/ip6tables"
+IPSET="$(command -v ipset)"
+
+$IPSET create ee4 hash:net family inet maxelem 131072 -exist
+$IPSET create ee6 hash:net family inet6 maxelem 131072 -exist
+$IPSET flush ee4
+$IPSET flush ee6
+
+while read -r cidr; do
+  [ -z "$cidr" ] && continue
+  $IPSET add ee4 "$cidr"
+done < /etc/openvpn/geo/ee-ipv4.txt
+
+while read -r cidr; do
+  [ -z "$cidr" ] && continue
+  $IPSET add ee6 "$cidr"
+done < /etc/openvpn/geo/ee-ipv6.txt
+
+$IPT -N OPENVPN_GEO 2>/dev/null || true
+$IPT -F OPENVPN_GEO
+$IPT -C INPUT -j OPENVPN_GEO 2>/dev/null || $IPT -I INPUT 1 -j OPENVPN_GEO
+$IPT -A OPENVPN_GEO -i lo -j RETURN
+$IPT -A OPENVPN_GEO -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+
+if [ "${enforce_estonia_geo_filter}" = "true" ]; then
+  $IPT -A OPENVPN_GEO -p tcp --dport 22 -m set --match-set ee4 src -j RETURN
+  $IPT -A OPENVPN_GEO -p tcp --dport 22 -j DROP
+%{ if access_server_letsencrypt ~}
+  # Keep HTTPS globally reachable for ACME TLS-ALPN challenge/renewal.
+  $IPT -A OPENVPN_GEO -p tcp --dport ${access_server_tcp_port} -j RETURN
+%{ else ~}
+  $IPT -A OPENVPN_GEO -p tcp --dport ${access_server_tcp_port} -m set --match-set ee4 src -j RETURN
+  $IPT -A OPENVPN_GEO -p tcp --dport ${access_server_tcp_port} -j DROP
+%{ endif ~}
+  $IPT -A OPENVPN_GEO -p tcp --dport ${access_server_admin_port} -m set --match-set ee4 src -j RETURN
+  $IPT -A OPENVPN_GEO -p tcp --dport ${access_server_admin_port} -j DROP
+  $IPT -A OPENVPN_GEO -p udp --dport ${access_server_udp_port} -m set --match-set ee4 src -j RETURN
+  $IPT -A OPENVPN_GEO -p udp --dport ${access_server_udp_port} -j DROP
+else
+  $IPT -A OPENVPN_GEO -p tcp --dport 22 -j RETURN
+  $IPT -A OPENVPN_GEO -p tcp --dport ${access_server_tcp_port} -j RETURN
+  $IPT -A OPENVPN_GEO -p tcp --dport ${access_server_admin_port} -j RETURN
+  $IPT -A OPENVPN_GEO -p udp --dport ${access_server_udp_port} -j RETURN
+fi
+$IPT -A OPENVPN_GEO -j RETURN
+
+$IP6T -N OPENVPN_GEO 2>/dev/null || true
+$IP6T -F OPENVPN_GEO
+$IP6T -C INPUT -j OPENVPN_GEO 2>/dev/null || $IP6T -I INPUT 1 -j OPENVPN_GEO
+$IP6T -A OPENVPN_GEO -i lo -j RETURN
+$IP6T -A OPENVPN_GEO -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+
+if [ "${enforce_estonia_geo_filter}" = "true" ]; then
+  $IP6T -A OPENVPN_GEO -p tcp --dport 22 -m set --match-set ee6 src -j RETURN
+  $IP6T -A OPENVPN_GEO -p tcp --dport 22 -j DROP
+%{ if access_server_letsencrypt ~}
+  # Keep HTTPS globally reachable for ACME TLS-ALPN challenge/renewal.
+  $IP6T -A OPENVPN_GEO -p tcp --dport ${access_server_tcp_port} -j RETURN
+%{ else ~}
+  $IP6T -A OPENVPN_GEO -p tcp --dport ${access_server_tcp_port} -m set --match-set ee6 src -j RETURN
+  $IP6T -A OPENVPN_GEO -p tcp --dport ${access_server_tcp_port} -j DROP
+%{ endif ~}
+  $IP6T -A OPENVPN_GEO -p tcp --dport ${access_server_admin_port} -m set --match-set ee6 src -j RETURN
+  $IP6T -A OPENVPN_GEO -p tcp --dport ${access_server_admin_port} -j DROP
+  $IP6T -A OPENVPN_GEO -p udp --dport ${access_server_udp_port} -m set --match-set ee6 src -j RETURN
+  $IP6T -A OPENVPN_GEO -p udp --dport ${access_server_udp_port} -j DROP
+else
+  $IP6T -A OPENVPN_GEO -p tcp --dport 22 -j RETURN
+  $IP6T -A OPENVPN_GEO -p tcp --dport ${access_server_tcp_port} -j RETURN
+  $IP6T -A OPENVPN_GEO -p tcp --dport ${access_server_admin_port} -j RETURN
+  $IP6T -A OPENVPN_GEO -p udp --dport ${access_server_udp_port} -j RETURN
+fi
+$IP6T -A OPENVPN_GEO -j RETURN
+FW
+
+chmod 700 /usr/local/sbin/openvpn-firewall.sh
+
+cat > /etc/systemd/system/vpn-access.slice <<UNIT
+[Unit]
+Description=Slice for OpenVPN Access Server service
+
+[Slice]
+CPUQuota=${vpn_access_cpu_quota}
+MemoryMax=${vpn_access_memory_max}
+TasksMax=${vpn_access_tasks_max}
+UNIT
+
+cat > /etc/systemd/system/openvpn-firewall.service <<'UNIT'
+[Unit]
+Description=OpenVPN host firewall policy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/openvpn-firewall.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat > /etc/systemd/system/openvpn-access-server.service <<UNIT
+[Unit]
+Description=OpenVPN Access Server (podman)
+After=network-online.target openvpn-firewall.service
+Wants=network-online.target
+Requires=openvpn-firewall.service
+
+[Service]
+Type=simple
+Slice=vpn-access.slice
+ExecStartPre=/usr/bin/mkdir -p ${access_server_data_dir}
+ExecStartPre=-/nix/var/nix/profiles/default/bin/podman rm -f openvpn-as
+ExecStart=/nix/var/nix/profiles/default/bin/podman run --name openvpn-as --replace --rm --network host --device /dev/net/tun --cap-add=MKNOD --cap-add=NET_ADMIN -v ${access_server_data_dir}:/openvpn ${access_server_image}
+ExecStop=/nix/var/nix/profiles/default/bin/podman stop -t 20 openvpn-as
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat > /usr/local/sbin/openvpn-as-configure-routing.sh <<'ROUTE'
+#!/usr/bin/env bash
+set -euo pipefail
+
+PODMAN="/nix/var/nix/profiles/default/bin/podman"
+
+for _ in $(seq 1 30); do
+  if $PODMAN exec openvpn-as /bin/bash -lc 'sacli version >/dev/null 2>&1'; then
+    break
+  fi
+  sleep 2
+done
+
+$PODMAN exec openvpn-as /bin/bash -lc "set -e
+sacli -k 'vpn.client.routing.reroute_gw' -v 'true' ConfigPut
+sacli -k 'vpn.client.routing.reroute_dns' -v 'true' ConfigPut
+sacli -k 'vpn.server.routing.private_access' -v 'nat' ConfigPut
+sacli -k 'vpn.routing6.enable' -v 'true' ConfigPut
+sacli -k 'vpn.client.routing6.reroute_gw' -v 'true' ConfigPut
+sacli -k 'vpn.server.daemon.vpn_network6.0' -v '${access_server_vpn_network6}' ConfigPut
+sacli -k 'vpn.server.nat6' -v 'true' ConfigPut
+sacli -k 'vpn.server.nat6.masquerade' -v 'true' ConfigPut
+sacli -k 'vpn.server.routing6.private_access' -v 'nat' ConfigPut
+sacli -k 'dnsproxy.mode' -v 'never' ConfigPut
+sacli -k 'vpn.server.require_client_certificate' -v 'false' ConfigPut
+sacli -k 'cs.cws_ui_offer.autologin' -v 'false' ConfigPut
+sacli -k 'cs.cws_ui_offer.user_locked' -v 'true' ConfigPut
+sacli -k 'cs.cws_ui_offer.server_locked' -v 'false' ConfigPut
+sacli --user '__DEFAULT__' -k 'prop_autologin' -v 'false' UserPropPut
+sacli -k 'vpn.server.dhcp_option.dns.0' ConfigDel || true
+sacli -k 'vpn.server.dhcp_option.dns.1' ConfigDel || true
+sacli -k 'vpn.server.dhcp_option.dns.2' ConfigDel || true
+sacli -k 'vpn.server.dhcp_option.dns.3' ConfigDel || true
+sacli -k 'vpn.server.dhcp_option.dns.4' ConfigDel || true
+sacli -k 'vpn.server.dhcp_option.dns.5' ConfigDel || true
+sacli -k 'vpn.server.dhcp_option.dns.6' ConfigDel || true
+sacli -k 'vpn.server.dhcp_option.dns.7' ConfigDel || true
+sacli -k 'vpn.server.dhcp_option.dns.8' ConfigDel || true
+sacli -k 'vpn.server.dhcp_option.dns.9' ConfigDel || true
+%{ for idx, dns in access_server_dns_servers ~}
+sacli -k 'vpn.server.dhcp_option.dns.${idx}' -v '${dns}' ConfigPut
+%{ endfor ~}
+printf '%s\n' 'push "redirect-gateway def1 bypass-dhcp"' 'push "route-metric 1"' > /tmp/server.conf.add
+printf '%s\n' 'windows-driver wintun' > /tmp/client.conf.add
+sacli --key 'vpn.server.config_text' --value_file=/tmp/server.conf.add ConfigPut
+sacli --key 'vpn.client.config_text' --value_file=/tmp/client.conf.add ConfigPut
+%{ if access_server_saml_host != "" ~}
+sacli -k 'host.name' -v '${access_server_saml_host}' ConfigPut
+%{ endif ~}
+sacli start"
+ROUTE
+
+chmod 700 /usr/local/sbin/openvpn-as-configure-routing.sh
+
+cat > /usr/local/sbin/openvpn-as-configure-saml.sh <<'SAML'
+#!/usr/bin/env bash
+set -euo pipefail
+
+PODMAN="/nix/var/nix/profiles/default/bin/podman"
+SAML_META_URL='${access_server_saml_metaurl}'
+
+if [ "${access_server_google_sso}" != "true" ]; then
+  exit 0
+fi
+
+if [ -z "$SAML_META_URL" ] && { [ -z "${access_server_saml_entity}" ] || [ -z "${access_server_saml_signon}" ] || [ -z "${access_server_saml_cert}" ]; }; then
+  echo "Google SSO is enabled but SAML parameters are incomplete, skipping bootstrap"
+  exit 0
+fi
+
+for _ in $(seq 1 30); do
+  if $PODMAN exec openvpn-as /bin/bash -lc 'sacli version >/dev/null 2>&1'; then
+    break
+  fi
+  sleep 2
+done
+
+if [ -n "$SAML_META_URL" ]; then
+  if $PODMAN exec openvpn-as /bin/bash -lc "set -e
+sacli --url \"$SAML_META_URL\" SamlConfigureFromMetadata
+if [ -n \"${access_server_saml_host}\" ]; then
+  sacli -k \"host.name\" -v \"${access_server_saml_host}\" ConfigPut
+  sacli -k \"auth.saml.0.sp_hostname\" -v \"${access_server_saml_host}\" ConfigPut
+fi
+sacli -k \"auth.module.type\" -v \"saml\" ConfigPut
+# Enforce SSO-only logins when SAML is enabled.
+sacli -k \"auth.local.0.enable\" -v \"false\" ConfigPut
+sacli start"; then
+    exit 0
+  fi
+  echo "SAML metadata bootstrap failed, trying manual fallback..."
+  if [ -z "${access_server_saml_entity}" ] || [ -z "${access_server_saml_signon}" ] || [ -z "${access_server_saml_cert}" ]; then
+    echo "Manual SAML fallback is incomplete; keeping current auth settings."
+    exit 0
+  fi
+fi
+
+cat > /run/openvpn-as-idp.pem <<'CERT'
+${access_server_saml_cert}
+CERT
+
+$PODMAN cp /run/openvpn-as-idp.pem openvpn-as:/tmp/openvpn-idp.pem
+$PODMAN exec openvpn-as /bin/bash -lc '
+  set -e
+  IDP_CERT="$(cat /tmp/openvpn-idp.pem)"
+  sacli -k "auth.saml.0.enable" -v "True" ConfigPut
+  sacli -k "auth.saml.0.idp_entityid" -v "${access_server_saml_entity}" ConfigPut
+  sacli -k "auth.saml.0.idp_signon_endpoint" -v "${access_server_saml_signon}" ConfigPut
+  sacli -k "auth.saml.0.idp_cert" -v "$IDP_CERT" ConfigPut
+  if [ -n "${access_server_saml_host}" ]; then
+    sacli -k "host.name" -v "${access_server_saml_host}" ConfigPut
+    sacli -k "auth.saml.0.sp_hostname" -v "${access_server_saml_host}" ConfigPut
+  fi
+  sacli -k "auth.module.type" -v "saml" ConfigPut
+  # Enforce SSO-only logins when SAML is enabled.
+  sacli -k "auth.local.0.enable" -v "false" ConfigPut
+  sacli start
+'
+
+rm -f /run/openvpn-as-idp.pem
+SAML
+
+chmod 700 /usr/local/sbin/openvpn-as-configure-saml.sh
+
+cat > /usr/local/sbin/openvpn-as-configure-acme.sh <<'ACME'
+#!/usr/bin/env bash
+set -euo pipefail
+
+PATH="/nix/var/nix/profiles/default/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+PODMAN="/nix/var/nix/profiles/default/bin/podman"
+
+if [ "${access_server_letsencrypt}" != "true" ]; then
+  exit 0
+fi
+
+ACME_DOMAIN='${access_server_acme_domain}'
+ACME_ALT_DOMAIN='${access_server_acme_alt_domain}'
+ACME_PROFILE='${access_server_acme_profile}'
+PUBLIC_IP=""
+
+if [ -z "$ACME_DOMAIN" ]; then
+  TOKEN="$(curl -fsS -X PUT 'http://169.254.169.254/latest/api/token' -H 'X-aws-ec2-metadata-token-ttl-seconds: 21600' || true)"
+  if [ -n "$TOKEN" ]; then
+    PUBLIC_IP="$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" 'http://169.254.169.254/latest/meta-data/public-ipv4' || true)"
+  else
+    PUBLIC_IP="$(curl -fsS 'http://169.254.169.254/latest/meta-data/public-ipv4' || true)"
+  fi
+
+  if [ -z "$PUBLIC_IP" ]; then
+    echo "Unable to determine public IPv4 address for ACME certificate"
+    exit 1
+  fi
+fi
+
+for _ in $(seq 1 60); do
+  if $PODMAN exec openvpn-as /bin/bash -lc 'sacli version >/dev/null 2>&1'; then
+    break
+  fi
+  sleep 2
+done
+
+if [ -n "$ACME_DOMAIN" ]; then
+  $PODMAN exec openvpn-as /bin/bash -lc "set -e
+sacli -k 'acme.enable' -v 'true' ConfigPut
+if [ -n '$ACME_PROFILE' ]; then
+  sacli -k 'acme.cert_profile' -v '$ACME_PROFILE' ConfigPut
+else
+  sacli -k 'acme.cert_profile' ConfigDel || true
+fi
+sacli -k 'host.name' -v '$ACME_DOMAIN' ConfigPut
+sacli -k 'acme.domains.0' -v '$ACME_DOMAIN' ConfigPut
+if [ -n '$ACME_ALT_DOMAIN' ]; then
+  sacli -k 'acme.domains.1' -v '$ACME_ALT_DOMAIN' ConfigPut
+else
+  sacli -k 'acme.domains.1' ConfigDel || true
+fi
+sacli -k 'acme.ip_addresses.0' ConfigDel || true
+sacli start"
+else
+  $PODMAN exec openvpn-as /bin/bash -lc "set -e
+sacli -k 'acme.enable' -v 'true' ConfigPut
+if [ -n '$ACME_PROFILE' ]; then
+  sacli -k 'acme.cert_profile' -v '$ACME_PROFILE' ConfigPut
+else
+  sacli -k 'acme.cert_profile' ConfigDel || true
+fi
+sacli -k 'acme.ip_addresses.0' -v '$PUBLIC_IP' ConfigPut
+sacli -k 'acme.domains.0' ConfigDel || true
+sacli start"
+fi
+
+if ! printf 'y\n' | $PODMAN exec -i openvpn-as /bin/bash -lc 'sacli AcmeRegisterAccount'; then
+  echo "AcmeRegisterAccount returned non-zero (already registered or temporary error), continuing"
+fi
+
+ACME_REQUEST_OK=false
+for _ in $(seq 1 3); do
+  acme_out="$($PODMAN exec openvpn-as /bin/bash -lc 'sacli AcmeRequestCertificate' 2>&1)" || acme_rc=$?
+  acme_rc="$${acme_rc:-0}"
+  if [ "$acme_rc" -eq 0 ]; then
+    ACME_REQUEST_OK=true
+    break
+  fi
+  echo "$acme_out"
+  if echo "$acme_out" | grep -qi 'rateLimited'; then
+    echo "ACME rate limit reached; keeping current web certificate until retry window."
+    ACME_REQUEST_OK=true
+    break
+  fi
+  unset acme_rc
+  sleep 10
+done
+
+if [ "$ACME_REQUEST_OK" != "true" ]; then
+  echo "AcmeRequestCertificate failed after retries"
+  exit 1
+fi
+
+for _ in $(seq 1 30); do
+  if $PODMAN exec openvpn-as /bin/bash -lc "sacli status | egrep -q '\"web\": \"(started|on)\"'"; then
+    exit 0
+  fi
+  sleep 2
+done
+
+# Recovery path: request a warm restart and re-check web state.
+$PODMAN exec openvpn-as /bin/bash -lc 'sacli start' || true
+
+for _ in $(seq 1 30); do
+  if $PODMAN exec openvpn-as /bin/bash -lc "sacli status | egrep -q '\"web\": \"(started|on)\"'"; then
+    exit 0
+  fi
+  sleep 2
+done
+
+echo "Access Server web service did not return to started state after ACME issuance"
+exit 1
+ACME
+
+chmod 700 /usr/local/sbin/openvpn-as-configure-acme.sh
+
+cat > /etc/systemd/system/openvpn-as-routing-bootstrap.service <<'UNIT'
+[Unit]
+Description=Bootstrap full-tunnel routing config for OpenVPN Access Server
+After=openvpn-access-server.service
+Requires=openvpn-access-server.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/openvpn-as-configure-routing.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat > /etc/systemd/system/openvpn-as-saml-bootstrap.service <<'UNIT'
+[Unit]
+Description=Bootstrap Google SSO SAML config for OpenVPN Access Server
+After=openvpn-access-server.service
+Requires=openvpn-access-server.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/openvpn-as-configure-saml.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat > /etc/systemd/system/openvpn-as-acme-bootstrap.service <<'UNIT'
+[Unit]
+Description=Bootstrap Let's Encrypt ACME web certificate for OpenVPN Access Server
+After=openvpn-access-server.service
+Requires=openvpn-access-server.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/openvpn-as-configure-acme.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now openvpn-firewall.service
+systemctl enable --now openvpn-access-server.service
+systemctl enable --now openvpn-as-routing-bootstrap.service
+systemctl enable --now openvpn-as-saml-bootstrap.service
+systemctl start openvpn-as-acme-bootstrap.service || true

@@ -1,0 +1,18 @@
+[Unit]
+Description=Authentik Worker (podman)
+After=authentik-postgres.service authentik-redis.service
+Requires=authentik-postgres.service authentik-redis.service
+
+[Service]
+Type=simple
+Slice=iam.slice
+EnvironmentFile=/etc/authentik/authentik.env
+ExecStartPre=/usr/bin/mkdir -p /var/lib/authentik/certs /var/lib/authentik/media /var/lib/authentik/custom-templates
+ExecStartPre=-/nix/var/nix/profiles/default/bin/podman rm -f authentik-worker
+ExecStart=/nix/var/nix/profiles/default/bin/podman run --name authentik-worker --replace --rm --network authentik -e AUTHENTIK_SECRET_KEY=${AUTHENTIK_SECRET_KEY} -e AUTHENTIK_POSTGRESQL__HOST=authentik-postgres -e AUTHENTIK_POSTGRESQL__NAME=${AUTHENTIK_POSTGRES_DB} -e AUTHENTIK_POSTGRESQL__USER=${AUTHENTIK_POSTGRES_USER} -e AUTHENTIK_POSTGRESQL__PASSWORD=${AUTHENTIK_POSTGRES_PASSWORD} -e AUTHENTIK_REDIS__HOST=authentik-redis -v /var/lib/authentik/certs:/certs:Z -v /var/lib/authentik/media:/media:Z -v /var/lib/authentik/custom-templates:/templates:Z __AUTHENTIK_IMAGE__ worker
+ExecStop=/nix/var/nix/profiles/default/bin/podman stop -t 20 authentik-worker
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

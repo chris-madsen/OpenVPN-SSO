@@ -1,0 +1,15 @@
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-24.11";
+  };
+
+  outputs = { self, nixpkgs, ... }: {
+    nixosConfigurations.oracle-iam = nixpkgs.lib.nixosSystem {
+      system = "aarch64-linux";
+      modules = [
+        __BASE_CONFIG_PATH__
+        ./oracle-iam.nix
+      ];
+    };
+  };
+}

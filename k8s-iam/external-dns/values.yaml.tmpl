@@ -1,0 +1,66 @@
+provider:
+  name: webhook
+  webhook:
+    image:
+      repository: ghcr.io/rwunderer/external-dns-cloudns-webhook
+      tag: v0.1.0
+    env:
+      - name: CLOUDNS_AUTH_ID_TYPE
+        valueFrom:
+          secretKeyRef:
+            name: cloudns-config
+            key: CLOUDNS_AUTH_ID_TYPE
+      - name: CLOUDNS_AUTH_ID
+        valueFrom:
+          secretKeyRef:
+            name: cloudns-config
+            key: CLOUDNS_AUTH_ID
+      - name: CLOUDNS_AUTH_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: cloudns-config
+            key: CLOUDNS_AUTH_PASSWORD
+      - name: DOMAIN_FILTER
+        value: ${CLOUDNS_ZONE}
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+          - ALL
+      readOnlyRootFilesystem: true
+      runAsNonRoot: true
+      seccompProfile:
+        type: RuntimeDefault
+    resources:
+      requests:
+        cpu: 20m
+        memory: 32Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+
+sources:
+  - ingress
+  - service
+
+policy: ${EXTERNALDNS_POLICY}
+registry: txt
+txtOwnerId: ${EXTERNALDNS_TXT_OWNER_ID}
+txtPrefix: reg-%{record_type}-
+domainFilters:
+  - ${CLOUDNS_ZONE}
+interval: 30s
+triggerLoopOnEvent: true
+
+extraArgs:
+  webhook-provider-url: http://localhost:8888
+  webhook-provider-read-timeout: 15s
+  webhook-provider-write-timeout: 15s
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 256Mi

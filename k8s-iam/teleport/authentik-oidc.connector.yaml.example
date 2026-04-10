@@ -1,0 +1,18 @@
+# Enterprise-only auth resource example for `tctl create -f`.
+kind: oidc
+version: v3
+metadata:
+  name: authentik
+spec:
+  issuer_url: https://auth.example.invalid/application/o/teleport/
+  client_id: replace-me
+  client_secret: replace-me
+  redirect_url: https://teleport.example.invalid/v1/webapi/oidc/callback
+  scope: ["openid", "email", "profile"]
+  claims_to_roles:
+    - claim: email
+      value: ilja.rehemae@gmail.com
+      roles: ["access", "editor"]
+    - claim: email
+      value: zoe4kar@gmail.com
+      roles: ["access"]

@@ -1,0 +1,62 @@
+# OpenTofu / Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfstate
+terraform.tfstate.backup
+crash.log
+crash.*.log
+*.tfplan
+tfplan*.bin
+*.tfvars
+*.tfvars.json
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# Secrets (keep examples)
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.der
+
+*.secret.yaml
+*.secret.yml
+*.secret.json
+*.secrets.yaml
+*.secrets.yml
+*.secrets.json
+
+# OpenVPN client exports (profiles and keys)
+*.ovpn
+/client/*.ovpn
+/client/*.key
+/client/*.crt
+/client/*.pem
+/client/*.p12
+/client/*.pfx
+
+# Generated artifacts
+**/.helm/
+**/rendered/
+
+# Editor / OS noise
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

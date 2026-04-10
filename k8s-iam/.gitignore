@@ -1,0 +1,5 @@
+.helm/
+rendered/
+.env
+authentik/authentik-config.secret.yaml
+external-dns/cloudns-config.secret.yaml

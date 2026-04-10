@@ -1,0 +1,308 @@
+{ config, lib, pkgs, ... }:
+let
+  authEnvFile = "/var/lib/authentik/authentik.env";
+  authentikPostgresLauncher = pkgs.writeShellScript "authentik-postgres-launcher" ''
+    set -euo pipefail
+    source ${authEnvFile}
+    exec ${pkgs.podman}/bin/podman run \
+      --name authentik-postgres \
+      --replace \
+      --rm \
+      --userns=host \
+      --network host \
+      -e POSTGRES_DB="''${AUTHENTIK_POSTGRES_DB}" \
+      -e POSTGRES_USER="''${AUTHENTIK_POSTGRES_USER}" \
+      -e POSTGRES_PASSWORD="''${AUTHENTIK_POSTGRES_PASSWORD}" \
+      -v /var/lib/authentik/postgres:/var/lib/postgresql/data:Z \
+      __AUTHENTIK_POSTGRES_IMAGE__
+  '';
+  authentikServerLauncher = pkgs.writeShellScript "authentik-server-launcher" ''
+    set -euo pipefail
+    source ${authEnvFile}
+    exec ${pkgs.podman}/bin/podman run \
+      --name authentik-server \
+      --replace \
+      --rm \
+      --userns=host \
+      --network host \
+      -e AUTHENTIK_SECRET_KEY="''${AUTHENTIK_SECRET_KEY}" \
+      -e AUTHENTIK_POSTGRESQL__HOST=127.0.0.1 \
+      -e AUTHENTIK_POSTGRESQL__NAME="''${AUTHENTIK_POSTGRES_DB}" \
+      -e AUTHENTIK_POSTGRESQL__USER="''${AUTHENTIK_POSTGRES_USER}" \
+      -e AUTHENTIK_POSTGRESQL__PASSWORD="''${AUTHENTIK_POSTGRES_PASSWORD}" \
+      -e AUTHENTIK_REDIS__HOST=127.0.0.1 \
+      -e AUTHENTIK_BOOTSTRAP_EMAIL="''${AUTHENTIK_BOOTSTRAP_EMAIL}" \
+      -e AUTHENTIK_BOOTSTRAP_PASSWORD="''${AUTHENTIK_BOOTSTRAP_PASSWORD}" \
+      -v /var/lib/authentik/media:/media:Z \
+      -v /var/lib/authentik/custom-templates:/templates:Z \
+      __AUTHENTIK_IMAGE__ server
+  '';
+  authentikWorkerLauncher = pkgs.writeShellScript "authentik-worker-launcher" ''
+    set -euo pipefail
+    source ${authEnvFile}
+    exec ${pkgs.podman}/bin/podman run \
+      --name authentik-worker \
+      --replace \
+      --rm \
+      --userns=host \
+      --network host \
+      -e AUTHENTIK_SECRET_KEY="''${AUTHENTIK_SECRET_KEY}" \
+      -e AUTHENTIK_POSTGRESQL__HOST=127.0.0.1 \
+      -e AUTHENTIK_POSTGRESQL__NAME="''${AUTHENTIK_POSTGRES_DB}" \
+      -e AUTHENTIK_POSTGRESQL__USER="''${AUTHENTIK_POSTGRES_USER}" \
+      -e AUTHENTIK_POSTGRESQL__PASSWORD="''${AUTHENTIK_POSTGRES_PASSWORD}" \
+      -e AUTHENTIK_REDIS__HOST=127.0.0.1 \
+      -v /var/lib/authentik/certs:/certs:Z \
+      -v /var/lib/authentik/media:/media:Z \
+      -v /var/lib/authentik/custom-templates:/templates:Z \
+      __AUTHENTIK_IMAGE__ worker
+  '';
+in {
+  nixpkgs.config.allowInsecurePredicate = pkg: builtins.elem (lib.getName pkg) [ "teleport" ];
+
+  # Keep current Oracle root layout explicit so rebuild works without installer-time disk modules.
+  fileSystems."/" = {
+    device = "zroot/root";
+    fsType = "zfs";
+    options = [ "x-initrd.mount" "defaults" ];
+  };
+  fileSystems."/nix" = {
+    device = "zroot/nix";
+    fsType = "zfs";
+    options = [ "x-initrd.mount" "defaults" ];
+  };
+  fileSystems."/boot" = {
+    device = "/dev/disk/by-partlabel/disk-sdb-ESP";
+    fsType = "vfat";
+    options = [ "defaults" ];
+  };
+
+  networking.firewall.allowedTCPPorts = [ 22 80 443 3080 3023 3024 3025 ];
+
+  virtualisation.podman.enable = true;
+
+  environment.systemPackages = with pkgs; [
+    podman
+    caddy
+    jq
+    openssl
+    teleport_17
+  ];
+
+  systemd.slices."iam" = {
+    description = "IAM stack slice (Authentik + Teleport)";
+    sliceConfig = {
+      CPUQuota = "__IAM_SLICE_CPU_QUOTA__";
+      MemoryMax = "__IAM_SLICE_MEMORY_MAX__";
+      TasksMax = "__IAM_SLICE_TASKS_MAX__";
+    };
+  };
+
+  systemd.tmpfiles.rules = [
+    "d /var/lib/authentik 0755 root root - -"
+    "d /var/lib/authentik/postgres 0700 70 70 - -"
+    "d /var/lib/authentik/redis 0750 root root - -"
+    "d /var/lib/authentik/media 0750 1000 1000 - -"
+    "d /var/lib/authentik/certs 0750 1000 1000 - -"
+    "d /var/lib/authentik/custom-templates 0750 1000 1000 - -"
+  ];
+
+  systemd.services.authentik-secrets = {
+    description = "Generate Authentik secrets if missing";
+    wantedBy = [ "multi-user.target" ];
+    before = [
+      "authentik-postgres.service"
+      "authentik-redis.service"
+      "authentik-server.service"
+      "authentik-worker.service"
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      Slice = "iam.slice";
+      RemainAfterExit = true;
+    };
+    script = ''
+      set -euo pipefail
+      umask 077
+      mkdir -p /var/lib/authentik
+      if [ ! -f ${authEnvFile} ]; then
+        cat > ${authEnvFile} <<ENV
+AUTHENTIK_POSTGRES_DB=authentik
+AUTHENTIK_POSTGRES_USER=authentik
+AUTHENTIK_POSTGRES_PASSWORD=
+AUTHENTIK_SECRET_KEY=
+AUTHENTIK_BOOTSTRAP_EMAIL=__AUTHENTIK_BOOTSTRAP_EMAIL__
+AUTHENTIK_BOOTSTRAP_PASSWORD=
+ENV
+      fi
+
+      if ! grep -q '^AUTHENTIK_POSTGRES_PASSWORD=.' ${authEnvFile}; then
+        pw="$(${pkgs.openssl}/bin/openssl rand -hex 24)"
+        sed -i "s|^AUTHENTIK_POSTGRES_PASSWORD=.*|AUTHENTIK_POSTGRES_PASSWORD=$pw|" ${authEnvFile}
+      fi
+      if ! grep -q '^AUTHENTIK_SECRET_KEY=.' ${authEnvFile}; then
+        sk="$(${pkgs.openssl}/bin/openssl rand -hex 32)"
+        sed -i "s|^AUTHENTIK_SECRET_KEY=.*|AUTHENTIK_SECRET_KEY=$sk|" ${authEnvFile}
+      fi
+      if ! grep -q '^AUTHENTIK_BOOTSTRAP_PASSWORD=.' ${authEnvFile}; then
+        bp="$(${pkgs.openssl}/bin/openssl rand -hex 16)"
+        sed -i "s|^AUTHENTIK_BOOTSTRAP_PASSWORD=.*|AUTHENTIK_BOOTSTRAP_PASSWORD=$bp|" ${authEnvFile}
+      fi
+    '';
+  };
+
+  systemd.services.authentik-network = {
+    description = "Create podman network for Authentik";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      Slice = "iam.slice";
+      RemainAfterExit = true;
+    };
+    script = ''
+      if ! ${pkgs.podman}/bin/podman network exists authentik; then
+        ${pkgs.podman}/bin/podman network create authentik
+      fi
+    '';
+  };
+
+  systemd.services.authentik-postgres = {
+    description = "Authentik PostgreSQL (podman)";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network-online.target" "authentik-network.service" "authentik-secrets.service" ];
+    wants = [ "network-online.target" ];
+    requires = [ "authentik-network.service" "authentik-secrets.service" ];
+    serviceConfig = {
+      Type = "simple";
+      Slice = "iam.slice";
+      EnvironmentFile = authEnvFile;
+      ExecStartPre = [
+        "-${pkgs.podman}/bin/podman rm -f authentik-postgres"
+      ];
+      ExecStart = "${authentikPostgresLauncher}";
+      ExecStop = "${pkgs.podman}/bin/podman stop -t 20 authentik-postgres";
+      Restart = "always";
+      RestartSec = "5s";
+    };
+  };
+
+  systemd.services.authentik-redis = {
+    description = "Authentik Redis (podman)";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network-online.target" "authentik-network.service" ];
+    wants = [ "network-online.target" ];
+    requires = [ "authentik-network.service" ];
+    serviceConfig = {
+      Type = "simple";
+      Slice = "iam.slice";
+      ExecStartPre = [
+        "-${pkgs.podman}/bin/podman rm -f authentik-redis"
+      ];
+      ExecStart = "${pkgs.podman}/bin/podman run --name authentik-redis --replace --rm --userns=host --network host -v /var/lib/authentik/redis:/data:Z __AUTHENTIK_REDIS_IMAGE__ redis-server --save 60 1 --loglevel warning";
+      ExecStop = "${pkgs.podman}/bin/podman stop -t 20 authentik-redis";
+      Restart = "always";
+      RestartSec = "5s";
+    };
+  };
+
+  systemd.services.authentik-server = {
+    description = "Authentik Server (podman)";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "authentik-postgres.service" "authentik-redis.service" "authentik-secrets.service" ];
+    requires = [ "authentik-postgres.service" "authentik-redis.service" "authentik-secrets.service" ];
+    serviceConfig = {
+      Type = "simple";
+      Slice = "iam.slice";
+      EnvironmentFile = authEnvFile;
+      ExecStartPre = [
+        "-${pkgs.podman}/bin/podman rm -f authentik-server"
+      ];
+      ExecStart = "${authentikServerLauncher}";
+      ExecStop = "${pkgs.podman}/bin/podman stop -t 20 authentik-server";
+      Restart = "always";
+      RestartSec = "5s";
+    };
+  };
+
+  systemd.services.authentik-worker = {
+    description = "Authentik Worker (podman)";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "authentik-postgres.service" "authentik-redis.service" "authentik-secrets.service" ];
+    requires = [ "authentik-postgres.service" "authentik-redis.service" "authentik-secrets.service" ];
+    serviceConfig = {
+      Type = "simple";
+      Slice = "iam.slice";
+      EnvironmentFile = authEnvFile;
+      ExecStartPre = [
+        "-${pkgs.podman}/bin/podman rm -f authentik-worker"
+      ];
+      ExecStart = "${authentikWorkerLauncher}";
+      ExecStop = "${pkgs.podman}/bin/podman stop -t 20 authentik-worker";
+      Restart = "always";
+      RestartSec = "5s";
+    };
+  };
+
+  services.caddy = {
+    enable = true;
+    virtualHosts."__AUTH_DOMAIN__".extraConfig = ''
+      encode zstd gzip
+      reverse_proxy 127.0.0.1:9000
+    '';
+    virtualHosts."__TELEPORT_DOMAIN__".extraConfig = ''
+      encode zstd gzip
+      reverse_proxy https://127.0.0.1:3080 {
+        transport http {
+          tls_server_name __TELEPORT_DOMAIN__
+          tls_insecure_skip_verify
+        }
+      }
+    '';
+  };
+
+  systemd.services.caddy.serviceConfig.Slice = "iam.slice";
+
+  services.teleport = {
+    enable = true;
+    package = pkgs.teleport_17;
+    settings = {
+      version = "v3";
+      teleport = {
+        nodename = "oracle-core";
+        data_dir = "/var/lib/teleport";
+        log = {
+          output = "stderr";
+          severity = "INFO";
+        };
+      };
+      auth_service = {
+        enabled = true;
+        cluster_name = "__TELEPORT_CLUSTER_NAME__";
+        authentication = {
+          type = "local";
+          second_factor = "otp";
+        };
+      };
+      proxy_service = {
+        enabled = true;
+        web_listen_addr = "__TELEPORT_WEB_LISTEN__";
+        listen_addr = "__TELEPORT_PROXY_SSH_LISTEN__";
+        tunnel_listen_addr = "__TELEPORT_TUNNEL_LISTEN__";
+        public_addr = "__TELEPORT_PUBLIC_ADDR__";
+        tunnel_public_addr = "__TELEPORT_TUNNEL_PUBLIC_ADDR__";
+        ssh_public_addr = "__TELEPORT_SSH_PUBLIC_ADDR__";
+      };
+      ssh_service = {
+        enabled = true;
+        listen_addr = "__TELEPORT_SSH_LISTEN__";
+        labels = {
+          role = "oracle-core";
+        };
+      };
+    };
+  };
+
+  systemd.services.teleport.serviceConfig.Slice = "iam.slice";
+}

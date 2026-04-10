@@ -1,0 +1,65 @@
+global:
+  addPrometheusAnnotations: false
+
+authentik:
+  existingSecret:
+    secretName: authentik-config
+  log_level: info
+  error_reporting:
+    enabled: false
+
+server:
+  replicas: 1
+  service:
+    type: ClusterIP
+  ingress:
+    enabled: true
+    ingressClassName: ${INGRESS_CLASS_NAME}
+    annotations:
+      cert-manager.io/cluster-issuer: ${CLUSTER_ISSUER_NAME}
+      nginx.ingress.kubernetes.io/proxy-body-size: 32m
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+      nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+      nginx.ingress.kubernetes.io/proxy-buffer-size: "32k"
+      nginx.ingress.kubernetes.io/proxy-buffers-number: "8"
+      nginx.ingress.kubernetes.io/proxy-busy-buffers-size: "64k"
+    hosts:
+      - ${AUTH_DOMAIN}
+    tls:
+      - secretName: authentik-tls
+        hosts:
+          - ${AUTH_DOMAIN}
+  metrics:
+    enabled: true
+  resources:
+    requests:
+      cpu: 250m
+      memory: 768Mi
+    limits:
+      memory: 1536Mi
+
+worker:
+  replicas: 1
+  metrics:
+    enabled: true
+  resources:
+    requests:
+      cpu: 250m
+      memory: 768Mi
+    limits:
+      memory: 1536Mi
+
+postgresql:
+  enabled: true
+  auth:
+    username: authentik
+    database: authentik
+    existingSecret: authentik-config
+    secretKeys:
+      adminPasswordKey: POSTGRES_ADMIN_PASSWORD
+      userPasswordKey: AUTHENTIK_POSTGRESQL__PASSWORD
+  primary:
+    persistence:
+      enabled: true
+      storageClass: ${AUTHENTIK_POSTGRES_STORAGE_CLASS}
+      size: ${AUTHENTIK_POSTGRES_SIZE}

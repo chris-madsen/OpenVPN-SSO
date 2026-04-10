@@ -1,0 +1,19 @@
+[Unit]
+Description=Authentik PostgreSQL (podman)
+After=network-online.target authentik-network.service
+Wants=network-online.target
+Requires=authentik-network.service
+
+[Service]
+Type=simple
+Slice=iam.slice
+EnvironmentFile=/etc/authentik/authentik.env
+ExecStartPre=/usr/bin/mkdir -p /var/lib/authentik/postgres
+ExecStartPre=-/nix/var/nix/profiles/default/bin/podman rm -f authentik-postgres
+ExecStart=/nix/var/nix/profiles/default/bin/podman run --name authentik-postgres --replace --rm --network authentik -e POSTGRES_DB=${AUTHENTIK_POSTGRES_DB} -e POSTGRES_USER=${AUTHENTIK_POSTGRES_USER} -e POSTGRES_PASSWORD=${AUTHENTIK_POSTGRES_PASSWORD} -v /var/lib/authentik/postgres:/var/lib/postgresql/data:Z __AUTHENTIK_POSTGRES_IMAGE__
+ExecStop=/nix/var/nix/profiles/default/bin/podman stop -t 20 authentik-postgres
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

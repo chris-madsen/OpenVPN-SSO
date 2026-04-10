@@ -1,0 +1,30 @@
+controller:
+  replicaCount: 1
+  extraArgs:
+    enable-ssl-passthrough: ""
+  ingressClassResource:
+    name: nginx
+    default: false
+  ingressClass: nginx
+  watchIngressWithoutClass: false
+  allowSnippetAnnotations: false
+  hostPort:
+    enabled: true
+    ports:
+      http: 80
+      https: 443
+  service:
+    type: ClusterIP
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: ${AUTH_DOMAIN},${TELEPORT_DOMAIN}
+      external-dns.alpha.kubernetes.io/endpoints-type: NodeExternalIP
+  metrics:
+    enabled: false
+  admissionWebhooks:
+    enabled: true
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 256Mi

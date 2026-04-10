@@ -1,0 +1,13 @@
+[Unit]
+Description=Create podman network for Authentik
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Slice=iam.slice
+ExecStart=/nix/var/nix/profiles/default/bin/podman network exists authentik || /nix/var/nix/profiles/default/bin/podman network create authentik
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

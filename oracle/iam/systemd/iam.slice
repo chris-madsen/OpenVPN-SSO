@@ -1,0 +1,7 @@
+[Unit]
+Description=IAM stack slice (Authentik + Teleport)
+
+[Slice]
+CPUQuota=__IAM_SLICE_CPU_QUOTA__
+MemoryMax=__IAM_SLICE_MEMORY_MAX__
+TasksMax=__IAM_SLICE_TASKS_MAX__

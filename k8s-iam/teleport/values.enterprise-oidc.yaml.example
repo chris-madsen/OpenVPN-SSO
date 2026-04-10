@@ -1,0 +1,5 @@
+# Enterprise-only overlay. Do not apply this on Community.
+enterprise: true
+authentication:
+  type: oidc
+  connectorName: authentik

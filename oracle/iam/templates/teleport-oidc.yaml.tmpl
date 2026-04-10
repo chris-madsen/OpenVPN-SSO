@@ -1,0 +1,17 @@
+kind: oidc
+version: v3
+metadata:
+  name: authentik
+spec:
+  issuer_url: ${OIDC_ISSUER_URL}
+  client_id: ${OIDC_CLIENT_ID}
+  client_secret: ${OIDC_CLIENT_SECRET}
+  redirect_url: https://${TELEPORT_PUBLIC_HOSTPORT}/v1/webapi/oidc/callback
+  scope: ["openid", "email", "profile"]
+  claims_to_roles:
+    - claim: email
+      value: ilja.rehemae@gmail.com
+      roles: ["editor", "access"]
+    - claim: email
+      value: zoe4kar@gmail.com
+      roles: ["access"]
