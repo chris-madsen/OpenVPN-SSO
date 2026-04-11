@@ -16,7 +16,7 @@ source "$ENV_FILE"
 : "${TELEPORT_DOMAIN:?TELEPORT_DOMAIN is required}"
 
 AUTHENTIK_NAMESPACE="${AUTHENTIK_NAMESPACE:-iam-system}"
-AUTHENTIK_ALLOWED_EMAILS="${AUTHENTIK_ALLOWED_EMAILS:-ilja.rehemae@gmail.com,zoe4kar@gmail.com}"
+: "${AUTHENTIK_ALLOWED_EMAILS:?AUTHENTIK_ALLOWED_EMAILS is required (comma-separated emails)}"
 AUTHENTIK_GOOGLE_CLIENT_ID="${AUTHENTIK_GOOGLE_CLIENT_ID:-}"
 AUTHENTIK_GOOGLE_CLIENT_SECRET="${AUTHENTIK_GOOGLE_CLIENT_SECRET:-}"
 AUTHENTIK_GOOGLE_OAUTH_CLIENT="${AUTHENTIK_GOOGLE_OAUTH_CLIENT:-authentik-google-broker}"
@@ -150,17 +150,23 @@ def select_signing_kp() -> CertificateKeyPair | None:
 def ensure_local_users_for_allowed_emails(emails: list[str]) -> None:
     User = get_user_model()
     for email in emails:
-        existing = User.objects.filter(email__iexact=email).first()
+        # Look up by email first, then by username==email. This avoids accidental
+        # enrollment prompts if an operator previously created a local user with
+        # username=email but left email blank.
+        existing = User.objects.filter(email__iexact=email).first() or User.objects.filter(username=email).first()
         if existing is not None:
             changed = False
             if not existing.email:
                 existing.email = email
                 changed = True
+            if not existing.username:
+                existing.username = email
+                changed = True
             if not existing.is_active:
                 existing.is_active = True
                 changed = True
             if changed:
-                existing.save(update_fields=["email", "is_active"])
+                existing.save(update_fields=["username", "email", "is_active"])
             continue
 
         username = email

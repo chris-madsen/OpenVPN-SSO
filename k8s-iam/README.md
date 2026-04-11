@@ -25,9 +25,15 @@ Additional fix on April 7, 2026 (local client tooling in OpenVPN project): Unive
 
 Additional fix on April 7, 2026 (OpenVPN project defaults): default `client/access-server.ovpn` used by local Makefile was replaced with current server-locked (`NoClientCert`) profile, and autologin profiles are now rejected early with explicit guidance.
 
-Additional fix on April 7, 2026 (OpenVPN client flow): Makefile now seeds OpenVPN3 pre-auth username from profile comment, `OVPN_SSO_USERNAME`, or interactive prompt (no hardcoded default) to satisfy Access Server SAML NameID username-match check and prevent post-SSO auth failure.
+Additional fix on April 11, 2026 (OpenVPN client tooling): per-user SSO username seeding/prompting/caching was removed from the OpenVPN project Makefile.
 
-Additional fix on April 7, 2026 (OpenVPN client UX): entered SSO email is cached locally by OpenVPN project Makefile at `~/.config/openvpn/sso_username` to avoid repeated command-line arguments while keeping repo configuration generic.
+Additional fix on April 11, 2026 (runtime on OpenVPN AS): removed dummy `<auth-user-pass>` injection from Access Server `vpn.client.config_text`. Access Server validates that SAML NameID matches the client-provided username, so dummy values caused the OpenVPN AS-side hard failure: `Mismatch between assertion nameID attribute (...) and username provided for authentication 'sso'`. `vpn.client.config_text` now only carries `windows-driver wintun` for Windows routing stability.
+
+Additional fix on April 11, 2026 (Authentik runtime): `zoe4kar@gmail.com` local user was missing which triggered `Welcome to authentik! Please select a username.` after Google login. Ensure allowlist users are pre-provisioned (username=email) via `AUTHENTIK_ALLOWED_EMAILS` bootstrap; runtime state was corrected.
+
+Additional fix on April 11, 2026 (OpenVPN runtime operations): access failures with `LICENSE: maximum concurrent_connections exceeded (2)` were traced to duplicated/stale client sessions from one workstation, not IAM policy denial. OpenVPN AS runtime was drained and restarted to clear stale slots; no policy change was required in this k8s-iam stack.
+
+Additional note on April 11, 2026: final remediation for repeated stale-route/ghost-session behavior was implemented in OpenVPN project local tooling (`Makefile` connect/disconnect flow). No additional Authentik or Kubernetes IAM changes were needed.
 
 Additional fix on April 7, 2026 (OpenVPN client GUI on Linux): companion OpenVPN project host now has OpenVPN 3 GUI client `openvpn3-indicator` installed for WEB_AUTH/SAML with Universal Profile in desktop flow (in addition to CLI).
 Additional fix on April 7, 2026 (OpenVPN client GUI runtime): Pop!_OS desktop launcher now starts `openvpn3-indicator` with sanitized environment (`LD_LIBRARY_PATH`, `GIO_EXTRA_MODULES`, `GI_TYPELIB_PATH` unset) to avoid Nix library collisions that produced `AppIndicator not available`.
@@ -44,7 +50,7 @@ Additional rollback on April 7, 2026 (runtime + IaC alignment): by request, Open
 Additional clarification on April 7, 2026 (validated Access Server behavior): live server checks confirmed that server-locked/generic profiles include `auth-user-pass`, while user-locked profiles do not. This is Access Server behavior, not Authentik policy drift.
 Additional rollback on April 7, 2026 (operator host local UX workarounds): temporary local `openvpn3-indicator` auto-fill changes and per-user profile split were removed to keep behavior aligned with upstream Access Server profile semantics.
 Additional fix on April 7, 2026 (final selected mode): runtime and IaC were switched back to user-locked profile download as the supported client mode, avoiding manual username/password bootstrap prompts in end-user VPN clients.
-Additional fix on April 10, 2026 (runtime + IaC from OpenVPN stack): Windows client routing was hardened by setting Access Server `vpn.client.config_text=windows-driver wintun` and server push directives `redirect-gateway def1 bypass-dhcp` plus `route-metric 1` in `vpn.server.config_text`. Runtime change was applied on AWS OpenVPN host and persisted in OpenVPN IaC template to survive redeploys.
+Additional fix on April 10, 2026 (runtime + IaC from OpenVPN stack): Windows client routing was hardened by setting Access Server `vpn.client.config_text` with `windows-driver wintun` and server push directives `redirect-gateway def1 bypass-dhcp` plus `route-metric 1` in `vpn.server.config_text`. Runtime change was applied on AWS OpenVPN host and persisted in OpenVPN IaC template to survive redeploys.
 
 Current remaining steps:
 - Re-test browser login for both allowlisted Google users.

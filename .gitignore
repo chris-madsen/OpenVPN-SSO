@@ -52,6 +52,9 @@ terraform.rc
 **/.helm/
 **/rendered/
 
+# Generated bootstrap outputs (may contain secrets)
+oracle/iam/authentik-bootstrap.json
+
 # Editor / OS noise
 .vscode/
 .idea/

@@ -253,7 +253,10 @@ sacli -k 'vpn.server.dhcp_option.dns.9' ConfigDel || true
 sacli -k 'vpn.server.dhcp_option.dns.${idx}' -v '${dns}' ConfigPut
 %{ endfor ~}
 printf '%s\n' 'push "redirect-gateway def1 bypass-dhcp"' 'push "route-metric 1"' > /tmp/server.conf.add
-printf '%s\n' 'windows-driver wintun' > /tmp/client.conf.add
+cat > /tmp/client.conf.add <<'CLIENTCONF'
+# Windows: use wintun to avoid bad route metrics with some TAP drivers
+windows-driver wintun
+CLIENTCONF
 sacli --key 'vpn.server.config_text' --value_file=/tmp/server.conf.add ConfigPut
 sacli --key 'vpn.client.config_text' --value_file=/tmp/client.conf.add ConfigPut
 %{ if access_server_saml_host != "" ~}
